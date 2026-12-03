@@ -11,7 +11,7 @@ export default async function peers(req,res){
   if(req.method!=='POST'||req.headers['x-localdrop']!=='peers')return res.status(403).end()
   const {name,to,signal,tab}=req.body??{}
   if(typeof name!=='string'||!name.trim()||name.length>64||!/^\w{24}$/.test(tab))return res.status(400).end()
-  const id=createHash('sha256').update(req.cookies.localdrop+':'+tab).digest('hex')
+  const id=createHash('sha256').update(user.email+':'+tab).digest('hex')
   const room='peers:'+roomKey(user.email), now=Date.now()
   const outgoing=to!==undefined
   if(outgoing && (typeof to!=='string'||!/^[a-f0-9]{64}$/.test(to)||to===id||!['offer','answer'].includes(signal?.type)||typeof signal.sdp!=='string'||signal.sdp.length>32000))return res.status(400).end()

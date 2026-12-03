@@ -45,7 +45,7 @@ function Desk({email,onLogout}) {
  }
  function begin(id){
    const pc=connection()
-   const current={id,pc,timer:setTimeout(()=>{if(peer.current===current)finish('Connection timed out. The networks may block direct connections.')},45000)}
+   const current={id,pc,timer:setTimeout(()=>{if(peer.current===current)finish('Connection timed out. The networks may block direct connections.')},120000)}
    peer.current=current;active.current=true;lock(true)
    pc.onconnectionstatechange=()=>{if(peer.current===current && pc.connectionState==='failed')finish('Connection failed. Try again on a different network.')}
    return current
@@ -59,8 +59,8 @@ function Desk({email,onLogout}) {
    const current=begin(event.from),pc=current.pc
    pc.ondatachannel=({channel})=>{
      channel.binaryType='arraybuffer'
-     let meta,chunks=[],size=0
-     channel.onclose=()=>{if(peer.current===current)finish('Connection closed.')}
+     let meta,chunks=[],size=0,completed=false
+     channel.onclose=()=>{if(peer.current===current)finish(completed?'Received from '+event.name:'Transfer interrupted.')}
      channel.onmessage=async({data})=>{
        try{
          if(!meta){meta=JSON.parse(data);if(typeof meta.name!=='string'||!Number.isSafeInteger(meta.size)||meta.size<0||meta.size>268435456)throw Error('Unsupported transfer.');say('Receiving '+meta.name);return}
@@ -69,7 +69,7 @@ function Desk({email,onLogout}) {
          const blob=new Blob(chunks);chunks=[]
          if(meta.message){if(size>8192)throw Error('Message too large.');const text=await blob.text();save(list=>[...list,{name:event.name,text}])}
          else {const url=URL.createObjectURL(blob);urls.current.push(url);save(list=>[...list,{name:meta.name,url}])}
-         channel.send('received');say('Received from '+event.name)
+         completed=true;clearTimeout(current.timer);channel.send('received');say('Received from '+event.name)
        }catch(error){finish(error.message)}
      }
      channel.onopen=()=>clearTimeout(current.timer)
@@ -79,28 +79,38 @@ function Desk({email,onLogout}) {
  }
  useEffect(()=>{
    let live=true,timer
-   tab.current=Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,'0')).join('')
+   tab.current=localStorage.getItem('localdropDeviceKey')||Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,'0')).join('')
+   localStorage.setItem('localdropDeviceKey',tab.current)
    label.current=(localStorage.getItem('deviceName')||'').trim()
    rename(label.current)
    async function poll(){
      try{if(!label.current){timer=setTimeout(poll,500);return}const data=await signal();if(!live)return;identify(data.id.slice(0,6));setDevices(data.devices);for(const event of data.events)await handle(event)}
-     catch(error){if(live)say(error.message)}
+     catch(error){if(live){if(peer.current && peer.current.pc.connectionState!=='connected')finish(error.message);else say(error.message)}}
      if(live)timer=setTimeout(poll,2500)
    }
-   poll()
-   return ()=>{live=false;clearTimeout(timer);if(peer.current){clearTimeout(peer.current.timer);peer.current.pc.close()}urls.current.forEach(URL.revokeObjectURL)}
+   let release
+   if(navigator.locks){
+     navigator.locks.request('localdrop:'+email,async()=>{
+       if(!live)return
+       say('')
+       poll()
+       await new Promise(resolve=>{release=resolve})
+     })
+     say('Connecting. If another Localdrop tab is open, close it to use this one.')
+   }else poll()
+   return ()=>{live=false;release?.();clearTimeout(timer);if(peer.current){clearTimeout(peer.current.timer);peer.current.pc.close()}urls.current.forEach(URL.revokeObjectURL)}
  },[])
- async function deliver(name,body,message=false){
-   if(!target)throw Error('Choose an online device first.')
+ async function deliver(name,body,message=false,destination=target){
+   if(!destination)throw Error('Choose an online device first.')
    if(body.size>268435456)throw Error('Choose a transfer up to 256 MiB.')
-   const current=begin(target), pc=current.pc, channel=pc.createDataChannel('transfer')
+   const current=begin(destination), pc=current.pc, channel=pc.createDataChannel('transfer')
    channel.onopen=async()=>{clearTimeout(current.timer);try{say('Sending '+name);channel.send(JSON.stringify({name,size:body.size,message}));await transmit(channel,body)}catch(error){if(peer.current===current)finish(error.message)}}
    channel.onmessage=({data})=>{if(data==='received' && peer.current===current)finish('Delivered to the selected device.')}
    channel.onclose=()=>{if(peer.current===current)finish('Device disconnected.')}
    say('Waiting for the selected device to accept…')
-   await signal({to:target,signal:await description(pc,'offer')})
+   await signal({to:destination,signal:await description(pc,'offer')})
  }
- async function send(entries) {
+ async function send(entries,destination) {
    if(active.current)return
    active.current=true
    lock(true)
@@ -117,14 +127,14 @@ function Desk({email,onLogout}) {
        body = await archive.close()
        name=(group.every(([path])=>path.startsWith(name.split('/')[0]+'/'))?name.split('/')[0]:'Transfer')+'.zip'
      }
-     await deliver(name,body)
+     await deliver(name,body,false,destination)
    }catch(error){finish(error.message)}
  }
  function pick(e){const selected=Array.from(e.target.files,f=>[f.webkitRelativePath||f.name,f]); e.target.value=''; if(selected.length)send(selected)}
- function drop(e){e.preventDefault();hover(false)
+ function drop(e,destination){select(destination);e.preventDefault();hover(false)
    const entries=Array.from(e.dataTransfer.items,i=>i.webkitGetAsEntry?.()).filter(Boolean)
-   if(!entries.length)return send(Array.from(e.dataTransfer.files,f=>[f.name,f]))
-   send((async()=>{const out=[];for(const entry of entries)await walk(entry,'',out);return out})())
+   if(!entries.length)return send(Array.from(e.dataTransfer.files,f=>[f.name,f]),destination)
+   send((async()=>{const out=[];for(const entry of entries)await walk(entry,'',out);return out})(),destination)
  }
  function saveName(event){
    event.preventDefault()
@@ -141,5 +151,15 @@ function Desk({email,onLogout}) {
    {name&&<button type="button" onClick={()=>setEditing(false)}>Cancel</button>}
  </form>
  if(!name)return <main><header><b>↗ Localdrop</b></header><h1>Name this device.</h1><p>Other devices signed in as {email} will see this name when choosing where to send a file.</p>{nameForm}</main>
- return <main><Head><title>Localdrop · Local file sharing</title></Head><header><b>↗ Localdrop</b><button onClick={()=>account({action:'logout'}).then(onLogout).catch(e=>say(e.message))}>Sign out</button></header><h1>Transfer desk<span>.</span></h1><p>{email}</p>{editing?nameForm:<article><div><small>This device · {self}</small><b>{name}</b></div><button onClick={()=>{setDraftName(name);setEditing(true)}}>Edit name</button></article>}<label>Send to<select value={target} disabled={busy} onChange={e=>select(e.target.value)}><option value="">Choose an online device</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name} · {d.id.slice(0,6)}</option>)}</select></label><p>Open this page on both devices and sign in with the same email.</p><section className={drag?'over':''} onDragOver={e=>{e.preventDefault();hover(true)}} onDragLeave={()=>hover(false)} onDrop={drop}><strong>↥</strong><h2>Drop files or folders here</h2><button disabled={busy} onClick={()=>files.current.click()}>Choose files</button> <button disabled={busy} onClick={()=>folders.current.click()}>Choose folder</button><input hidden multiple type="file" ref={files} onChange={pick}/><input hidden type="file" webkitdirectory="" ref={folders} onChange={pick}/></section><p role="status">{status}</p><h2>Received on this device</h2><aside>{received.length?received.map((item,i)=><article key={i}><b>{item.name}</b>{item.url?<a href={item.url} download={item.name}>Save file ↓</a>:<span>{item.text}</span>}</article>):'Received files and messages appear here until this page closes.'}</aside><form onSubmit={async e=>{e.preventDefault();try{await deliver('Message',new Blob([draft]),true);edit('')}catch(error){finish(error.message)}}}><label>Message<input value={draft} maxLength={2000} onChange={e=>edit(e.target.value)}/></label><button disabled={!target||busy||!draft.trim()}>Send to device</button></form></main>
+ return <main><Head><title>Localdrop · Local file sharing</title></Head><header><b>↗ Localdrop</b><button onClick={()=>account({action:'logout'}).then(onLogout).catch(e=>say(e.message))}>Sign out</button></header><h1>Transfer desk<span>.</span></h1><p>{email}</p>{editing?nameForm:<article><div><small>This device · {self}</small><b>{name}</b></div><button onClick={()=>{setDraftName(name);setEditing(true)}}>Edit name</button></article>}<h2>Online devices</h2>
+ {!devices.length&&<p>Open Localdrop on another device and sign in with the same email.</p>}
+ <div className="devices">{devices.map(device=><section key={device.id} className={drag===device.id?'over':''}
+   onDragOver={e=>{e.preventDefault();hover(device.id)}} onDragLeave={()=>hover(false)} onDrop={e=>drop(e,device.id)}>
+   <h2>{device.name}</h2><small>{device.id.slice(0,6)}</small><p>Drop files or folders here</p>
+   <button disabled={busy} onClick={()=>{select(device.id);files.current.click()}}>Choose files</button>{' '}
+   <button disabled={busy} onClick={()=>{select(device.id);folders.current.click()}}>Choose folder</button>{' '}
+   <button disabled={busy} aria-pressed={target===device.id} onClick={()=>select(device.id)}>Message</button>
+ </section>)}</div>
+ <input hidden multiple type="file" ref={files} onChange={pick}/><input hidden type="file" webkitdirectory="" ref={folders} onChange={pick}/>
+ <p role="status">{status}</p><h2>Received on this device</h2><aside>{received.length?received.map((item,i)=><article key={i}><b>{item.name}</b>{item.url?<a href={item.url} download={item.name}>Save file ↓</a>:<span>{item.text}</span>}</article>):'Received files and messages appear here until this page closes.'}</aside><form onSubmit={async e=>{e.preventDefault();try{await deliver('Message',new Blob([draft]),true);edit('')}catch(error){finish(error.message)}}}><label>Message {devices.find(d=>d.id===target)?.name}<input value={draft} maxLength={2000} onChange={e=>edit(e.target.value)}/></label><button disabled={!target||busy||!draft.trim()}>Send to device</button></form></main>
 }
