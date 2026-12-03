@@ -29,7 +29,6 @@ function Desk({email,onLogout}) {
  const [devices,setDevices]=useState([]),[target,select]=useState(''),[name,rename]=useState('')
  const [editing,setEditing]=useState(false),[draftName,setDraftName]=useState('')
  const [status,say]=useState(''),[busy,lock]=useState(false),[drag,hover]=useState(false)
- const [nearbyFiles,setNearbyFiles]=useState([]), nearbyPicker=useRef(null)
  const [received,save]=useState([]),[draft,edit]=useState(''),[self,identify]=useState('')
  const files=useRef(),folders=useRef(),active=useRef(false),peer=useRef(null),tab=useRef(''),label=useRef(''),urls=useRef([])
  const [invitation,showInvitation]=useState(null)
@@ -187,14 +186,6 @@ function Desk({email,onLogout}) {
    if(!entries.length)return send(Array.from(e.dataTransfer.files,f=>[f.name,f]),destination)
    send((async()=>{const out=[];for(const entry of entries)await walk(entry,'',out);return out})(),destination)
  }
- async function nearbyShare(e){
-   const selected=Array.from(e.target.files)
-   e.target.value=''
-   if(!selected.length)return
-   if(!navigator.canShare?.({files:selected})){say('System sharing is unavailable for these files. Use a device card instead.');return}
-   // A second explicit click preserves user activation for the system share sheet.
-   setNearbyFiles(selected)
- }
  function saveName(event){
    event.preventDefault()
    const next=draftName.trim()
@@ -220,8 +211,5 @@ function Desk({email,onLogout}) {
    <button disabled={busy} aria-pressed={target===device.id} onClick={()=>select(device.id)}>Message</button>
  </section>)}</div>
  <input hidden multiple type="file" ref={files} onChange={pick}/><input hidden type="file" webkitdirectory="" ref={folders} onChange={pick}/>
- {typeof navigator!=='undefined' && navigator.canShare && <aside><button onClick={()=>nearbyPicker.current.click()}>Choose files for system sharing</button>
- <input hidden multiple type="file" ref={nearbyPicker} onChange={nearbyShare}/>
- {nearbyFiles.length>0&&<button onClick={async()=>{try{await navigator.share({files:nearbyFiles});setNearbyFiles([])}catch(error){if(error.name!=='AbortError')say(error.message)}}}>Open share sheet · {nearbyFiles.length} file(s)</button>}</aside>}
  <p role="status">{status}</p><h2>Received on this device</h2><aside>{received.length?received.map((item,i)=><article key={i}><b>{item.name}</b>{item.url?<a href={item.url} download={item.name}>Save file ↓</a>:<span>{item.text}</span>}</article>):'Received files and messages appear here until this page closes.'}</aside><form onSubmit={async e=>{e.preventDefault();try{await deliver('Message',new Blob([draft]),true);edit('')}catch(error){finish(error.message)}}}><label>Message {devices.find(d=>d.id===target)?.name}<input value={draft} maxLength={2000} onChange={e=>edit(e.target.value)}/></label><button disabled={!target||busy||!draft.trim()}>Send to device</button></form></main>
 }
