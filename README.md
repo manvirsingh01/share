@@ -1,20 +1,11 @@
 # Localdrop
-Run one Next.js server on your local network with Node.js 24.x.
+Open the app on both devices, verify the same email, give each device a name, and select the recipient by name and short identifier. Keep both pages open. Drop files or folders, or send a message. The receiver accepts each connection and saves the resulting download. Folders travel as ZIP archives.
 
-1. Run `npm ci` and copy `.env.example` to `.env.local`.
-2. Set `RESEND_API_KEY` to your Resend API key and `EMAIL_FROM` to a sender on your verified domain. The host needs internet access for email delivery.
-3. Run `npm run build` then `npm start`. For development use `npm run dev`.
-4. Open the host's LAN address on port 3000 on each device. Enter the same email and verify each device with a fresh code. Complete one login before requesting the next code.
-5. Drop files or folders into the transfer desk and download from the shared inbox. Use device chat to exchange messages.
-
-Files persist in .inbox under an email-specific directory. Older unassigned files stay on disk outside the private rooms. The last 100 chat messages per email and login sessions live in memory and clear on restart. Run a single server process. Sessions expire after one day. Use a trusted LAN for HTTP or serve through HTTPS and enable COOKIE_SECURE.
+## Direct transfers
+File contents, file names and messages travel over an encrypted WebRTC data channel. The app uses STUN to discover available direct routes. Restrictive firewalls or NAT can prevent a connection. Transfers up to 256 MiB are assembled in browser memory. Closing the receiving page releases unsaved downloads.
 
 ## Deploy on Vercel
+Use Node.js 24 and the Next.js preset. Set RESEND_API_KEY and EMAIL_FROM for a verified sender, plus UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN for login sessions, device presence and temporary WebRTC signaling. Each device heartbeat expires after about 30 seconds. No file storage service is required. Redeploy and open the same HTTPS URL on both devices.
 
-1. Create an Upstash Redis database. Copy its REST URL and writable REST token.
-2. Create a Supabase project and a **private** Storage bucket named `localdrop`. Keep its access policies private. Copy the project URL and legacy service_role key. Set the bucket file-size limit to suit your transfers.
-3. Configure a sender domain in Resend. Set all six service variables listed in .env.example in your Vercel project's production environment. Keep these server-side. Vercel activates hosted mode and secure cookies automatically.
-4. From this folder run `npx vercel link` to link your project, then `npx vercel --prod` after setting the variables. Alternatively import this repository into Vercel using the Next.js preset.
-5. Open the same HTTPS deployment URL on both devices and verify the same mailbox on each. Devices can use Wi-Fi or cellular. Upload a file, then download it from the other device's shared inbox.
-
-Hosted uploads go directly to the private bucket. Email verification, device sessions, and the last 100 chat messages per account use Redis. Hosted storage starts empty. Local files stay on the original host and can be uploaded through the hosted app.
+## Local development
+Copy .env.example to .env.local and configure Resend. Run npm ci, npm run build and npm start. Leave the Redis variables empty to keep login and discovery state in server memory. Use HTTPS for reliable browser support when testing across devices.
