@@ -1,4 +1,4 @@
-import {connection,description,transmit} from '../lib/direct'
+import {connection,negotiate,transmit} from '../lib/direct'
 import Login,{account} from '../components/Login'
 import Head from 'next/head'
 import {useState,useEffect,useRef} from 'react'
@@ -29,6 +29,7 @@ function Desk({email,onLogout}) {
  const [devices,setDevices]=useState([]),[target,select]=useState(''),[name,rename]=useState('')
  const [editing,setEditing]=useState(false),[draftName,setDraftName]=useState('')
  const [status,say]=useState(''),[busy,lock]=useState(false),[drag,hover]=useState(false)
+ const [nearbyFiles,setNearbyFiles]=useState([]), nearbyPicker=useRef(null)
  const [received,save]=useState([]),[draft,edit]=useState(''),[self,identify]=useState('')
  const files=useRef(),folders=useRef(),active=useRef(false),peer=useRef(null),tab=useRef(''),label=useRef(''),urls=useRef([])
  function finish(message){
@@ -43,20 +44,34 @@ function Desk({email,onLogout}) {
    if(!response.ok)throw Error('Device unavailable. Check that both devices are online.')
    return response.json()
  }
- function begin(id){
+ function begin(id,transfer){
    const pc=connection()
-   const current={id,pc,timer:setTimeout(()=>{if(peer.current===current)finish('Connection timed out. The networks may block direct connections.')},120000)}
+   const current={id,pc,transfer,candidates:[],timer:setTimeout(()=>{if(peer.current===current)finish('Connection timed out. The networks may block direct connections.')},120000)}
    peer.current=current;active.current=true;lock(true)
-   pc.onconnectionstatechange=()=>{if(peer.current===current && pc.connectionState==='failed')finish('Connection failed. Try again on a different network.')}
+   pc.onconnectionstatechange=()=>{if(peer.current===current && ['failed','closed'].includes(pc.connectionState))finish('Connection failed. Try again on a different network.')}
    return current
  }
  async function handle(event){
-   if(event.signal.type==='answer'){
-     if(peer.current?.id===event.from && peer.current.pc.signalingState==='have-local-offer')await peer.current.pc.setRemoteDescription(event.signal)
+   const {transfer,type,sdp}=event.signal
+   if(type!=='offer'){
+     const current=peer.current
+     if(current?.id!==event.from||current.transfer!==transfer)return
+     if(type==='decline'){finish('The receiving device declined or is busy.');return}
+     if(type==='candidate'){
+       const candidate=JSON.parse(sdp)
+       if(current.pc.remoteDescription)await current.pc.addIceCandidate(candidate)
+       else current.candidates.push(candidate)
+     }else if(current.pc.signalingState==='have-local-offer'){
+       await current.pc.setRemoteDescription({type,sdp})
+       for(const candidate of current.candidates.splice(0))await current.pc.addIceCandidate(candidate)
+     }
      return
    }
-   if(active.current || !window.confirm('Accept a direct transfer from '+event.name+' ('+event.from.slice(0,6)+')?'))return
-   const current=begin(event.from),pc=current.pc
+   if(active.current || !window.confirm('Accept a direct transfer from '+event.name+'?')){
+     await signal({to:event.from,signal:{type:'decline',sdp:'',transfer}})
+     return
+   }
+   const current=begin(event.from,transfer),pc=current.pc
    pc.ondatachannel=({channel})=>{
      channel.binaryType='arraybuffer'
      let meta,chunks=[],size=0,completed=false
@@ -74,8 +89,8 @@ function Desk({email,onLogout}) {
      }
      channel.onopen=()=>clearTimeout(current.timer)
    }
-   await pc.setRemoteDescription(event.signal)
-   await signal({to:event.from,signal:await description(pc,'answer')})
+   await pc.setRemoteDescription({type,sdp})
+   await negotiate(pc,'answer',part=>signal({to:event.from,signal:{...part,transfer}}))
  }
  useEffect(()=>{
    let live=true,timer
@@ -85,8 +100,8 @@ function Desk({email,onLogout}) {
    rename(label.current)
    async function poll(){
      try{if(!label.current){timer=setTimeout(poll,500);return}const data=await signal();if(!live)return;identify(data.id.slice(0,6));setDevices(data.devices);for(const event of data.events)await handle(event)}
-     catch(error){if(live){if(peer.current && peer.current.pc.connectionState!=='connected')finish(error.message);else say(error.message)}}
-     if(live)timer=setTimeout(poll,2500)
+     catch(error){if(live){say(error.message)}}
+     if(live)timer=setTimeout(poll,peer.current?350:1200)
    }
    let release
    if(navigator.locks){
@@ -103,12 +118,13 @@ function Desk({email,onLogout}) {
  async function deliver(name,body,message=false,destination=target){
    if(!destination)throw Error('Choose an online device first.')
    if(body.size>268435456)throw Error('Choose a transfer up to 256 MiB.')
-   const current=begin(destination), pc=current.pc, channel=pc.createDataChannel('transfer')
+   const transfer=Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,'0')).join('')
+   const current=begin(destination,transfer), pc=current.pc, channel=pc.createDataChannel('transfer')
    channel.onopen=async()=>{clearTimeout(current.timer);try{say('Sending '+name);channel.send(JSON.stringify({name,size:body.size,message}));await transmit(channel,body)}catch(error){if(peer.current===current)finish(error.message)}}
    channel.onmessage=({data})=>{if(data==='received' && peer.current===current)finish('Delivered to the selected device.')}
    channel.onclose=()=>{if(peer.current===current)finish('Device disconnected.')}
    say('Waiting for the selected device to accept…')
-   await signal({to:destination,signal:await description(pc,'offer')})
+   await negotiate(pc,'offer',part=>signal({to:destination,signal:{...part,transfer}}))
  }
  async function send(entries,destination) {
    if(active.current)return
@@ -136,6 +152,14 @@ function Desk({email,onLogout}) {
    if(!entries.length)return send(Array.from(e.dataTransfer.files,f=>[f.name,f]),destination)
    send((async()=>{const out=[];for(const entry of entries)await walk(entry,'',out);return out})(),destination)
  }
+ async function nearbyShare(e){
+   const selected=Array.from(e.target.files)
+   e.target.value=''
+   if(!selected.length)return
+   if(!navigator.canShare?.({files:selected})){say('System sharing is unavailable for these files. Use a device card instead.');return}
+   // A second explicit click preserves user activation for the system share sheet.
+   setNearbyFiles(selected)
+ }
  function saveName(event){
    event.preventDefault()
    const next=draftName.trim()
@@ -161,5 +185,8 @@ function Desk({email,onLogout}) {
    <button disabled={busy} aria-pressed={target===device.id} onClick={()=>select(device.id)}>Message</button>
  </section>)}</div>
  <input hidden multiple type="file" ref={files} onChange={pick}/><input hidden type="file" webkitdirectory="" ref={folders} onChange={pick}/>
+ {typeof navigator!=='undefined' && navigator.canShare && <aside><button onClick={()=>nearbyPicker.current.click()}>Choose files for system sharing</button>
+ <input hidden multiple type="file" ref={nearbyPicker} onChange={nearbyShare}/>
+ {nearbyFiles.length>0&&<button onClick={async()=>{try{await navigator.share({files:nearbyFiles});setNearbyFiles([])}catch(error){if(error.name!=='AbortError')say(error.message)}}}>Open share sheet · {nearbyFiles.length} file(s)</button>}</aside>}
  <p role="status">{status}</p><h2>Received on this device</h2><aside>{received.length?received.map((item,i)=><article key={i}><b>{item.name}</b>{item.url?<a href={item.url} download={item.name}>Save file ↓</a>:<span>{item.text}</span>}</article>):'Received files and messages appear here until this page closes.'}</aside><form onSubmit={async e=>{e.preventDefault();try{await deliver('Message',new Blob([draft]),true);edit('')}catch(error){finish(error.message)}}}><label>Message {devices.find(d=>d.id===target)?.name}<input value={draft} maxLength={2000} onChange={e=>edit(e.target.value)}/></label><button disabled={!target||busy||!draft.trim()}>Send to device</button></form></main>
 }

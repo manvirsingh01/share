@@ -14,8 +14,8 @@ export default async function peers(req,res){
   const id=createHash('sha256').update(user.email+':'+tab).digest('hex')
   const room='peers:'+roomKey(user.email), now=Date.now()
   const outgoing=to!==undefined
-  if(outgoing && (typeof to!=='string'||!/^[a-f0-9]{64}$/.test(to)||to===id||!['offer','answer'].includes(signal?.type)||typeof signal.sdp!=='string'||signal.sdp.length>32000))return res.status(400).end()
-  const event=outgoing?{from:id,name,signal:{type:signal.type,sdp:signal.sdp}}:null
+  if(outgoing && (typeof to!=='string'||!/^[a-f0-9]{64}$/.test(to)||to===id||(!/^[0-9a-f]{24}$/.test(signal?.transfer)||!['offer','answer','candidate','decline'].includes(signal?.type))||typeof signal.sdp!=='string'||signal.sdp.length>32000))return res.status(400).end()
+  const event=outgoing?{from:id,name,signal:{transfer:signal.transfer,type:signal.type,sdp:signal.sdp}}:null
   if(hosted){
     const script=`local dead=redis.call('ZRANGEBYSCORE',KEYS[1],'-inf',ARGV[1]-30000)
     for _,peer in ipairs(dead) do redis.call('HDEL',KEYS[2],peer) end
@@ -27,7 +27,7 @@ export default async function peers(req,res){
     if ARGV[4]~='' then
       if not redis.call('ZSCORE',KEYS[1],ARGV[4]) then return false end
       redis.call('RPUSH',KEYS[3],ARGV[5])
-      redis.call('LTRIM',KEYS[3],-20,-1)
+      redis.call('LTRIM',KEYS[3],-128,-1)
       redis.call('EXPIRE',KEYS[3],30)
       return 1
     end
@@ -52,7 +52,7 @@ export default async function peers(req,res){
     const target=members.get(to)
     if(!target)return res.status(409).end()
     target.events.push(event)
-    target.events=target.events.slice(-20)
+    target.events=target.events.slice(-128)
     return res.json({})
   }
   res.json({id,devices:Array.from(members,([id,{name}])=>({id,name})).filter(peer=>peer.id!==id),events:record.events.splice(0)})
