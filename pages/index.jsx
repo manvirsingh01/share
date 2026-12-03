@@ -32,6 +32,13 @@ function Desk({email,onLogout}) {
  const [nearbyFiles,setNearbyFiles]=useState([]), nearbyPicker=useRef(null)
  const [received,save]=useState([]),[draft,edit]=useState(''),[self,identify]=useState('')
  const files=useRef(),folders=useRef(),active=useRef(false),peer=useRef(null),tab=useRef(''),label=useRef(''),urls=useRef([])
+ const [invitation,showInvitation]=useState(null)
+ const pending=useRef(null),ice=useRef([])
+ function clearInvitation(){
+   if(pending.current)clearTimeout(pending.current.timer)
+   pending.current=null
+   showInvitation(null)
+ }
  function finish(message){
    const current=peer.current
    peer.current=null
@@ -45,21 +52,26 @@ function Desk({email,onLogout}) {
    return response.json()
  }
  function begin(id,transfer){
-   const pc=connection()
+   const pc=connection(ice.current)
    const current={id,pc,transfer,candidates:[],timer:setTimeout(()=>{if(peer.current===current)finish('Connection timed out. The networks may block direct connections.')},120000)}
    peer.current=current;active.current=true;lock(true)
-   pc.onconnectionstatechange=()=>{if(peer.current===current && ['failed','closed'].includes(pc.connectionState))finish('Connection failed. Try again on a different network.')}
+   pc.onconnectionstatechange=()=>{if(peer.current===current && ['failed','closed'].includes(pc.connectionState))finish(ice.current.length>1?'Could not reach the other device directly or through the configured relay.':'Direct connection blocked. Try the same Wi-Fi or configure a private TURN relay.')}
    return current
  }
  async function handle(event){
    const {transfer,type,sdp}=event.signal
    if(type!=='offer'){
+     const waiting=pending.current
+     if(type==='candidate' && waiting?.event.from===event.from && waiting.event.signal.transfer===transfer){
+       waiting.candidates.push(JSON.parse(sdp))
+       return
+     }
      const current=peer.current
      if(current?.id!==event.from||current.transfer!==transfer)return
      if(type==='decline'){finish('The receiving device declined or is busy.');return}
      if(type==='candidate'){
        const candidate=JSON.parse(sdp)
-       if(current.pc.remoteDescription)await current.pc.addIceCandidate(candidate)
+       if(current.pc.remoteDescription){try{await current.pc.addIceCandidate(candidate)}catch{/* Try remaining routes. */}}
        else current.candidates.push(candidate)
      }else if(current.pc.signalingState==='have-local-offer'){
        await current.pc.setRemoteDescription({type,sdp})
@@ -67,10 +79,26 @@ function Desk({email,onLogout}) {
      }
      return
    }
-   if(active.current || !window.confirm('Accept a direct transfer from '+event.name+'?')){
+   if(active.current || pending.current){
      await signal({to:event.from,signal:{type:'decline',sdp:'',transfer}})
      return
    }
+   const request={event,candidates:[],timer:setTimeout(clearInvitation,90000)}
+   pending.current=request
+   showInvitation(event)
+ }
+ async function respond(accept){
+   const request=pending.current
+   if(!request)return
+   const {event,candidates}=request
+   const {type,sdp,transfer}=event.signal
+   clearInvitation()
+   try{
+     if(!accept){
+       await signal({to:event.from,signal:{type:'decline',sdp:'',transfer}})
+       return
+     }
+     say('Accepted. Connecting to '+event.name+'…')
    const current=begin(event.from,transfer),pc=current.pc
    pc.ondatachannel=({channel})=>{
      channel.binaryType='arraybuffer'
@@ -90,7 +118,9 @@ function Desk({email,onLogout}) {
      channel.onopen=()=>clearTimeout(current.timer)
    }
    await pc.setRemoteDescription({type,sdp})
+   for(const candidate of [...candidates,...current.candidates.splice(0)]){try{await pc.addIceCandidate(candidate)}catch{/* Try remaining routes. */}}
    await negotiate(pc,'answer',part=>signal({to:event.from,signal:{...part,transfer}}))
+   }catch(error){finish(error.message)}
  }
  useEffect(()=>{
    let live=true,timer
@@ -99,7 +129,11 @@ function Desk({email,onLogout}) {
    label.current=(localStorage.getItem('deviceName')||'').trim()
    rename(label.current)
    async function poll(){
-     try{if(!label.current){timer=setTimeout(poll,500);return}const data=await signal();if(!live)return;identify(data.id.slice(0,6));setDevices(data.devices);for(const event of data.events)await handle(event)}
+     try{if(!label.current){timer=setTimeout(poll,500);return}if(!ice.current.length){
+       const response=await fetch('/api/ice')
+       if(!response.ok)throw Error('Could not load connection settings. Check your sign-in.')
+       ice.current=(await response.json()).iceServers
+     }const data=await signal();if(!live)return;identify(data.id.slice(0,6));setDevices(data.devices);for(const event of data.events)await handle(event)}
      catch(error){if(live){say(error.message)}}
      if(live)timer=setTimeout(poll,peer.current?350:1200)
    }
@@ -113,9 +147,10 @@ function Desk({email,onLogout}) {
      })
      say('Connecting. If another Localdrop tab is open, close it to use this one.')
    }else poll()
-   return ()=>{live=false;release?.();clearTimeout(timer);if(peer.current){clearTimeout(peer.current.timer);peer.current.pc.close()}urls.current.forEach(URL.revokeObjectURL)}
+   return ()=>{live=false;if(pending.current)clearTimeout(pending.current.timer);release?.();clearTimeout(timer);if(peer.current){clearTimeout(peer.current.timer);peer.current.pc.close()}urls.current.forEach(URL.revokeObjectURL)}
  },[])
  async function deliver(name,body,message=false,destination=target){
+   if(pending.current)throw Error('Respond to the incoming request first.')
    if(!destination)throw Error('Choose an online device first.')
    if(body.size>268435456)throw Error('Choose a transfer up to 256 MiB.')
    const transfer=Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,'0')).join('')
@@ -127,7 +162,7 @@ function Desk({email,onLogout}) {
    await negotiate(pc,'offer',part=>signal({to:destination,signal:{...part,transfer}}))
  }
  async function send(entries,destination) {
-   if(active.current)return
+   if(active.current||pending.current)return
    active.current=true
    lock(true)
    try {
@@ -175,7 +210,7 @@ function Desk({email,onLogout}) {
    {name&&<button type="button" onClick={()=>setEditing(false)}>Cancel</button>}
  </form>
  if(!name)return <main><header><b>↗ Localdrop</b></header><h1>Name this device.</h1><p>Other devices signed in as {email} will see this name when choosing where to send a file.</p>{nameForm}</main>
- return <main><Head><title>Localdrop · Local file sharing</title></Head><header><b>↗ Localdrop</b><button onClick={()=>account({action:'logout'}).then(onLogout).catch(e=>say(e.message))}>Sign out</button></header><h1>Transfer desk<span>.</span></h1><p>{email}</p>{editing?nameForm:<article><div><small>This device · {self}</small><b>{name}</b></div><button onClick={()=>{setDraftName(name);setEditing(true)}}>Edit name</button></article>}<h2>Online devices</h2>
+ return <main><Head><title>Localdrop · Local file sharing</title></Head><header><b>↗ Localdrop</b><button onClick={()=>account({action:'logout'}).then(onLogout).catch(e=>say(e.message))}>Sign out</button></header><h1>Transfer desk<span>.</span></h1><p>{email}</p>{editing?nameForm:<article><div><small>This device · {self}</small><b>{name}</b></div><button onClick={()=>{setDraftName(name);setEditing(true)}}>Edit name</button></article>}{invitation&&<section role="region" aria-label="Incoming transfer"><h2>Incoming transfer</h2><p>{invitation.name} wants to send to this device.</p><button onClick={()=>respond(true)}>Accept</button>{' '}<button onClick={()=>respond(false)}>Decline</button></section>}<h2>Online devices</h2>
  {!devices.length&&<p>Open Localdrop on another device and sign in with the same email.</p>}
  <div className="devices">{devices.map(device=><section key={device.id} className={drag===device.id?'over':''}
    onDragOver={e=>{e.preventDefault();hover(device.id)}} onDragLeave={()=>hover(false)} onDrop={e=>drop(e,device.id)}>
